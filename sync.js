@@ -1,5 +1,6 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import { prepareSpec } from './convert.js';
+import { readFile, writeFile, readdir, stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { prepareSpec, isSpecText } from './convert.js';
 
 // Mapping file: { "<absolute spec path>": { id, name } }.
 // Records which Postman collection each spec file syncs to.
@@ -44,6 +45,43 @@ export async function syncSpec({ postman, workspaceId, specPath, raw, map, pace 
   } catch (err) {
     return { specPath, ok: false, error: err.message };
   }
+}
+
+// Syncs each path in turn. Folders expand to their spec files; explicit files are always attempted.
+// The map is saved after every successful sync, so a later failure keeps earlier results.
+export async function syncOpenApi({ postman, workspaceId, paths, mapFile, readFile: readSpec = readFile, pace }) {
+  const map = await loadMap(mapFile);
+  const results = [];
+  for (const target of await expandPaths(paths)) {
+    let raw;
+    try {
+      raw = await readSpec(target.path, 'utf8');
+    } catch (err) {
+      results.push({ specPath: target.path, ok: false, error: err.message });
+      continue;
+    }
+    if (target.fromFolder && !isSpecText(raw)) continue;
+    const result = await syncSpec({ postman, workspaceId, specPath: target.path, raw, map, pace });
+    results.push(result);
+    if (result.ok) await saveMap(mapFile, map);
+  }
+  return results;
+}
+
+async function expandPaths(paths) {
+  const targets = [];
+  for (const p of paths) {
+    const abs = resolve(p);
+    const info = await stat(abs).catch(() => undefined);
+    if (info?.isDirectory()) {
+      for (const name of (await readdir(abs)).sort()) {
+        if (/\.(json|ya?ml)$/i.test(name)) targets.push({ path: join(abs, name), fromFolder: true });
+      }
+    } else {
+      targets.push({ path: abs, fromFolder: false });
+    }
+  }
+  return targets;
 }
 
 async function updateInPlace({ postman, specPath, tmpId, name, existingId, map }) {

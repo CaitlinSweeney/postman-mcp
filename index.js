@@ -2,6 +2,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { syncOpenApi } from './sync.js';
 
 const API_KEY = process.env.POSTMAN_API_KEY;
 // Use https://api.eu.postman.com if your Postman account is on the EU data region.
@@ -237,6 +239,45 @@ server.registerTool(
     const out = ok(results);
     if (results.some((r) => !r.ok)) out.isError = true;
     return out;
+  },
+);
+
+server.registerTool(
+  'sync_openapi',
+  {
+    title: 'Sync OpenAPI specs into Postman collections',
+    description:
+      'Import spec files (or every spec file in a folder) into a workspace. The first run creates one collection per spec and records it in the map file. Later runs update that collection in place, so its id stays the same. Swagger 2.0 is converted automatically. Updating replaces the collection request tree, and any manual edits to it are overwritten. Paths must be absolute.',
+    inputSchema: {
+      workspaceId: z.string().describe('Target workspace id'),
+      paths: z
+        .array(z.string())
+        .min(1)
+        .describe('Absolute paths to spec files or folders. Folders are scanned for .json, .yaml and .yml files that are OpenAPI or Swagger specs.'),
+      mapFile: z
+        .string()
+        .optional()
+        .describe('Path to the sync map JSON. Defaults to postman-sync.json in the server working directory. Pass an absolute path to be explicit.'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  async ({ workspaceId, paths, mapFile }) => {
+    try {
+      const results = await syncOpenApi({
+        postman,
+        workspaceId,
+        paths,
+        mapFile: mapFile ? resolve(mapFile) : resolve('postman-sync.json'),
+        readFile,
+        // Imports are limited to 10 requests per 10 seconds; keep them 1.1 s apart.
+        pace: () => new Promise((r) => setTimeout(r, 1100)),
+      });
+      const out = ok(results);
+      if (results.some((r) => !r.ok)) out.isError = true;
+      return out;
+    } catch (err) {
+      return fail(err);
+    }
   },
 );
 
