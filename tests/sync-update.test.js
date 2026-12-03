@@ -66,6 +66,73 @@ test('syncSpec updates the mapped collection in place, keeping variable and auth
   assert.ok(calls.some((c) => c.key === 'DELETE /collections/tmp-9'));
 });
 
+test('the PUT copies items without id, uid or postman_id, including nested items and event scripts', async () => {
+  // Postman rejects a PUT that copies another collection's items with their ids still set.
+  const tempItem = {
+    id: 'i-1',
+    uid: 'u-1',
+    name: 'Folder',
+    event: [{ listen: 'test', script: { id: 's-1', type: 'text/javascript', exec: ['x'] } }],
+    item: [{ id: 'i-2', uid: 'u-2', postman_id: 'p-2', name: 'Create payment', request: { method: 'POST', url: 'x' } }],
+  };
+  let putBody;
+  const { postman } = router({
+    ...importTemp,
+    'GET /collections/tmp-9': { collection: { info: { name: 'Payments' }, item: [tempItem] } },
+    'GET /collections/col-1': { collection: { info: { name: 'Payments' }, item: [] } },
+    'PUT /collections/col-1': (init) => {
+      putBody = JSON.parse(init.body);
+      return { collection: {} };
+    },
+    'DELETE /collections/tmp-9': {},
+  });
+
+  await syncSpec({
+    postman,
+    workspaceId: 'ws-1',
+    specPath: SPEC,
+    raw: RAW_OAS3,
+    map: { [SPEC]: { id: 'col-1', name: 'Payments' } },
+    pace: async () => {},
+  });
+
+  assert.deepEqual(putBody.collection.item, [
+    {
+      name: 'Folder',
+      event: [{ listen: 'test', script: { type: 'text/javascript', exec: ['x'] } }],
+      item: [{ name: 'Create payment', request: { method: 'POST', url: 'x' } }],
+    },
+  ]);
+});
+
+test('a failed temp delete after a successful update reports the temp id and keeps the update result', async () => {
+  const { postman } = router({
+    ...importTemp,
+    ...tempCollection,
+    'GET /collections/col-1': { collection: { info: { name: 'Payments' }, item: [OLD_ITEM] } },
+    'PUT /collections/col-1': { collection: {} },
+    'DELETE /collections/tmp-9': () => {
+      throw new Error('Postman API 500: delete failed');
+    },
+  });
+  const map = { [SPEC]: { id: 'col-1', name: 'Payments' } };
+
+  const result = await syncSpec({
+    postman,
+    workspaceId: 'ws-1',
+    specPath: SPEC,
+    raw: RAW_OAS3,
+    map,
+    pace: async () => {},
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.action, 'updated');
+  assert.equal(result.id, 'col-1');
+  assert.match(result.warning, /tmp-9/);
+  assert.match(result.warning, /delete failed/);
+});
+
 test('syncSpec deletes the temp collection and leaves the map unchanged when the PUT fails', async () => {
   const { postman, calls } = router({
     ...importTemp,

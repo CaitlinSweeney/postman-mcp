@@ -90,5 +90,41 @@ test('syncOpenApi saves the map after each successful spec, so a later failure k
   assert.equal(results[0].ok, true);
   assert.equal(results[1].ok, false);
   const map = await loadMap(mapFile);
-  assert.deepEqual(map, { [payments]: { id: 'col-1', name: 'Spec 1' } });
+  assert.deepEqual(map, { 'ws-1::specs/payments.json': { id: 'col-1', name: 'Spec 1' } });
+});
+
+test('map keys are workspace-scoped and relative to the map file', async () => {
+  const { specs, mapFile } = await setup();
+  const { postman } = fakePostman();
+
+  await syncOpenApi({
+    postman,
+    workspaceId: 'ws-1',
+    paths: [join(specs, 'payments.json')],
+    mapFile,
+    pace: async () => {},
+  });
+
+  assert.deepEqual(Object.keys(await loadMap(mapFile)), ['ws-1::specs/payments.json']);
+});
+
+test('a map save failure is reported per spec and names the collection id', async () => {
+  const { dir, specs } = await setup();
+  const { postman } = fakePostman();
+  const payments = join(specs, 'payments.json');
+  const unwritable = join(dir, 'no-such-dir', 'postman-sync.json');
+
+  const results = await syncOpenApi({
+    postman,
+    workspaceId: 'ws-1',
+    paths: [payments],
+    mapFile: unwritable,
+    pace: async () => {},
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0].ok, false);
+  assert.equal(results[0].specPath, payments);
+  assert.match(results[0].error, /col-1/);
+  assert.match(results[0].error, /map file could not be saved/);
 });

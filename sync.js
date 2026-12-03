@@ -1,9 +1,15 @@
 import { readFile, writeFile, readdir, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, resolve, relative, dirname, sep } from 'node:path';
 import { prepareSpec, isSpecText } from './convert.js';
 
-// Mapping file: { "<absolute spec path>": { id, name } }.
-// Records which Postman collection each spec file syncs to.
+// Mapping file: { "<workspaceId>::<spec path relative to the map file>": { id, name } }.
+// Records which Postman collection each spec file syncs to, per workspace.
+
+// Relative keys let the map file be committed and shared: teammates' checkouts differ in absolute paths.
+export function mapKey(workspaceId, mapFile, specPath) {
+  const rel = relative(dirname(resolve(mapFile)), specPath).split(sep).join('/');
+  return `${workspaceId}::${rel}`;
+}
 
 export async function loadMap(mapFile) {
   let raw;
@@ -27,7 +33,7 @@ export async function saveMap(mapFile, map) {
 // Syncs one spec. A spec with no map entry is created. A mapped spec is updated in place:
 // its new contents are imported into a temporary collection, the request tree is copied
 // into the existing collection, and the temporary collection is deleted.
-export async function syncSpec({ postman, workspaceId, specPath, raw, map, pace }) {
+export async function syncSpec({ postman, workspaceId, specPath, key = specPath, raw, map, pace }) {
   try {
     const { type, input } = await prepareSpec(raw);
     await pace();
@@ -36,12 +42,12 @@ export async function syncSpec({ postman, workspaceId, specPath, raw, map, pace 
       body: JSON.stringify({ type, input, options: { parametersResolution: 'Example' } }),
     });
     const imported = res.collections[0];
-    const existing = map[specPath];
+    const existing = map[key];
     if (!existing) {
-      map[specPath] = { id: imported.id, name: imported.name };
+      map[key] = { id: imported.id, name: imported.name };
       return { specPath, ok: true, action: 'created', id: imported.id };
     }
-    return await updateInPlace({ postman, specPath, tmpId: imported.id, name: imported.name, existingId: existing.id, map });
+    return await updateInPlace({ postman, specPath, key, tmpId: imported.id, name: imported.name, existingId: existing.id, map });
   } catch (err) {
     return { specPath, ok: false, error: err.message };
   }
@@ -61,9 +67,22 @@ export async function syncOpenApi({ postman, workspaceId, paths, mapFile, readFi
       continue;
     }
     if (target.fromFolder && !isSpecText(raw)) continue;
-    const result = await syncSpec({ postman, workspaceId, specPath: target.path, raw, map, pace });
+    const key = mapKey(workspaceId, mapFile, target.path);
+    let result = await syncSpec({ postman, workspaceId, specPath: target.path, key, raw, map, pace });
+    if (result.ok) {
+      try {
+        await saveMap(mapFile, map);
+      } catch (err) {
+        // The collection exists in Postman but the map can't record it. Report it, with the id.
+        const rerun = result.action === 'created' ? ' Until the map file can be written, a re-run will create another collection.' : '';
+        result = {
+          specPath: result.specPath,
+          ok: false,
+          error: `Synced to collection ${result.id}, but the map file could not be saved: ${err.message}.${rerun}`,
+        };
+      }
+    }
     results.push(result);
-    if (result.ok) await saveMap(mapFile, map);
   }
   return results;
 }
@@ -84,28 +103,62 @@ async function expandPaths(paths) {
   return targets;
 }
 
-async function updateInPlace({ postman, specPath, tmpId, name, existingId, map }) {
+async function updateInPlace({ postman, specPath, key, tmpId, name, existingId, map }) {
   const tmpPath = `/collections/${encodeURIComponent(tmpId)}`;
   const existingPath = `/collections/${encodeURIComponent(existingId)}`;
-  let keepTemp = false;
+  let outcome;
   try {
     const { collection: temp } = await postman(tmpPath);
-    let existing;
-    try {
-      ({ collection: existing } = await postman(existingPath));
-    } catch (err) {
-      if (!err.message.startsWith('Postman API 404')) throw err;
+    const existing = await fetchCollection(postman, existingPath);
+    if (existing === undefined) {
       // The mapped collection was deleted in Postman. Keep the temporary one as the new home.
-      map[specPath] = { id: tmpId, name };
-      keepTemp = true;
-      return { specPath, ok: true, action: 'created', id: tmpId };
+      map[key] = { id: tmpId, name };
+      outcome = { specPath, ok: true, action: 'created', id: tmpId, keepTemp: true };
+    } else {
+      await postman(existingPath, {
+        method: 'PUT',
+        body: JSON.stringify({ collection: { ...existing, item: stripIds(temp.item) } }),
+      });
+      outcome = { specPath, ok: true, action: 'updated', id: existingId };
     }
-    await postman(existingPath, {
-      method: 'PUT',
-      body: JSON.stringify({ collection: { ...existing, item: temp.item } }),
-    });
-    return { specPath, ok: true, action: 'updated', id: existingId };
-  } finally {
-    if (!keepTemp) await postman(tmpPath, { method: 'DELETE' });
+  } catch (err) {
+    outcome = { specPath, ok: false, error: err.message };
   }
+  if (!outcome.keepTemp) await deleteTemp(postman, tmpPath, tmpId, outcome);
+  const { keepTemp, ...result } = outcome;
+  return result;
+}
+
+// Returns undefined when the collection does not exist (404); rethrows anything else.
+async function fetchCollection(postman, path) {
+  try {
+    return (await postman(path)).collection;
+  } catch (err) {
+    if (err.message.startsWith('Postman API 404')) return undefined;
+    throw err;
+  }
+}
+
+// A failed cleanup must not hide the outcome or the leftover id, so it is reported on the result.
+async function deleteTemp(postman, tmpPath, tmpId, outcome) {
+  try {
+    await postman(tmpPath, { method: 'DELETE' });
+  } catch (err) {
+    const note = `temporary collection ${tmpId} was not deleted: ${err.message}`;
+    if (outcome.ok) outcome.warning = `Updated, but ${note}`;
+    else outcome.error = `${outcome.error}; ${note}`;
+  }
+}
+
+// Postman rejects a PUT that copies items still carrying their ids, so drop them throughout the tree.
+function stripIds(node) {
+  if (Array.isArray(node)) return node.map(stripIds);
+  if (node !== null && typeof node === 'object') {
+    return Object.fromEntries(
+      Object.entries(node)
+        .filter(([key]) => !['id', 'uid', 'postman_id'].includes(key))
+        .map(([key, value]) => [key, stripIds(value)]),
+    );
+  }
+  return node;
 }

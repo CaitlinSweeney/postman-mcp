@@ -19,6 +19,19 @@ test('prepareSpec converts a Swagger 2.0 YAML file to OpenAPI 3', async () => {
   assert.ok(out.input.paths['/pets']);
 });
 
+test('prepareSpec accepts a Swagger 2.0 response with no description', async () => {
+  // Common in real repos. Strict conversion rejects it; patch and warnOnly let it through.
+  const doc = {
+    swagger: '2.0',
+    info: { title: 'Loose', version: '1' },
+    paths: { '/pets': { get: { responses: { 200: { schema: { type: 'string' } } } } } },
+  };
+  const out = await prepareSpec(JSON.stringify(doc));
+  assert.equal(out.type, 'json');
+  assert.match(out.input.openapi, /^3\./);
+  assert.ok(out.input.paths['/pets']);
+});
+
 test('prepareSpec passes OpenAPI 3.x JSON through as type json', async () => {
   const doc = { openapi: '3.0.3', info: { title: 'x', version: '1' }, paths: {} };
   const out = await prepareSpec(JSON.stringify(doc));
