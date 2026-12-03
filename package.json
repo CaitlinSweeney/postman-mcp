@@ -1,6 +1,6 @@
 {
   "name": "postman-collection-mcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Postman Collection MCP",
   "keywords": [
     "postman",
@@ -12,6 +12,15 @@
   "license": "MIT",
   "type": "module",
   "main": "index.js",
+  "bin": {
+    "postman-collection-mcp": "index.js"
+  },
+  "files": [
+    "index.js",
+    "sync.js",
+    "convert.js",
+    "README.md"
+  ],
   "scripts": {
     "start": "node index.js",
     "test": "node --test \"tests/*.test.js\""
