@@ -1,13 +1,24 @@
 {
   "name": "postman-collection-mcp",
   "version": "1.0.0",
+  "description": "Postman Collection MCP",
+  "keywords": [
+    "postman",
+    "collection",
+    "mcp"
+  ],
+  "author": "Postman Inc",
+  "homepage": "https://github.com/CaitlinSweeney/postman-mcp",
+  "license": "MIT",
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test \"tests/*.test.js\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "swagger2openapi": "^7.0.8",
     "zod": "^4.6.7"
   }
 }

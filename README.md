@@ -11,7 +11,7 @@ Instead of clicking through Postman, you can ask your assistant things like:
 
 ## Features
 
-The server runs over **stdio** and exposes 17 tools.
+The server runs over **stdio** and exposes 19 tools.
 
 ### Workspaces
 
@@ -51,9 +51,20 @@ The server runs over **stdio** and exposes 17 tools.
 | `update_environment` | Upsert variables by key and optionally rename. Variables not mentioned are left unchanged. |
 | `delete_environment` | Permanently delete an environment. **Requires `confirm: true`.** |
 
+### Syncing from specs
+
+| Tool | Description |
+|------|-------------|
+| `sync_openapi` | Import spec files (or every spec in a folder) into a workspace. The first run creates one collection per spec. Later runs update that collection in place, so its id stays the same. Swagger 2.0 files are converted automatically. |
+
+`sync_openapi` takes a `workspaceId`, absolute `paths` to spec files or folders, and an optional `mapFile`. Folders are scanned for `.json`, `.yaml` and `.yml` files that are OpenAPI or Swagger specs; other files are skipped. Calls to the Postman import endpoint are spaced 1.1 seconds apart to stay under its rate limit.
+
+**Updating replaces the collection's request tree.** Manual edits made in Postman to a synced collection are overwritten by the next sync. Collection variables, auth and scripts are kept.
+
 ### Safety
 
 - All destructive tools (`delete_*`) refuse to run unless `confirm: true` is passed, and are annotated `destructiveHint: true` so MCP clients can prompt you.
+- `sync_openapi` does not require `confirm`, but it is annotated `destructiveHint: true` because updating replaces request trees.
 - Read-only tools are annotated `readOnlyHint: true`.
 - Postman API errors are returned as tool errors (not crashes) so the assistant can read them and adjust.
 
@@ -80,6 +91,13 @@ The server is configured with environment variables:
 | `POSTMAN_API_BASE` | No | API base URL. Defaults to `https://api.postman.com`. Use `https://api.eu.postman.com` for EU data region accounts. |
 
 Pass these in your MCP client's `env` block (see below). Don't commit your API key. `.env` is already git-ignored.
+
+### Sync map file
+
+`sync_openapi` records which collection each spec maps to in a JSON file (default `postman-sync.json`). Keys are the workspace id plus the spec path relative to the map file (for example `ws-123::specs/payments.yaml`), and values are `{ id, name }`.
+
+- The default location is the server's working directory, which MCP clients don't always set to your repo. Pass an absolute `mapFile` to be explicit.
+- Commit this file to your repo, next to the specs, so every teammate's syncs update the same collections. Keep the map file at the same place in the repo as the specs it describes, because the keys are relative to it.
 
 ## Usage
 
@@ -126,6 +144,12 @@ Restart or reload the client, and the tools above will be available to the assis
 2. `get_collection` to see folders/requests and their ids.
 3. `create_folder`, `add_request_to_collection`, or `update_request` as needed.
 
+**Keep collections in sync with repo specs**
+
+1. `list_workspaces` to get the workspace id.
+2. `sync_openapi` with the workspace id, the absolute path to your spec folder, and an absolute `mapFile` path.
+3. After a spec changes, run `sync_openapi` again. The same collections are updated in place.
+
 ### Running manually
 
 ```bash
@@ -140,6 +164,7 @@ POSTMAN_API_KEY=PMAK-your-key-here npx @modelcontextprotocol/inspector node inde
 
 ## Development notes
 
-- The entire server lives in `index.js`.
+- `index.js` registers the tools. Sync logic lives in `sync.js` and `convert.js`, so it can be tested without starting the server.
+- Tests use Node's built-in test runner: `npm test`.
 - With stdio transport, **stdout is the protocol channel**. Never use `console.log()`; use `console.error()` for debugging.
 - Built with [`@modelcontextprotocol/sdk`](https://www.npmjs.com/package/@modelcontextprotocol/sdk) and [`zod`](https://www.npmjs.com/package/zod) for input validation.
